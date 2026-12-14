@@ -3,20 +3,22 @@
 namespace Illuminate\Foundation\Console;
 
 use Illuminate\Console\Command;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernelContract;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Facades\Facade;
 use Symfony\Component\Console\Attribute\AsCommand;
 
 #[AsCommand(name: 'route:cache')]
 class RouteCacheCommand extends Command
 {
     /**
-     * The console command name.
+     * The name and signature of the console command.
      *
      * @var string
      */
-    protected $name = 'route:cache';
+    protected $signature = 'route:cache';
 
     /**
      * The console command description.
@@ -34,8 +36,6 @@ class RouteCacheCommand extends Command
 
     /**
      * Create a new route command instance.
-     *
-     * @param  \Illuminate\Filesystem\Filesystem  $files
      */
     public function __construct(Filesystem $files)
     {
@@ -63,7 +63,7 @@ class RouteCacheCommand extends Command
             $route->prepareForSerialization();
         }
 
-        $this->files->put(
+        $this->files->replace(
             $this->laravel->getCachedRoutesPath(), $this->buildRouteCacheFile($routes)
         );
 
@@ -92,13 +92,17 @@ class RouteCacheCommand extends Command
     {
         return tap(require $this->laravel->bootstrapPath('app.php'), function ($app) {
             $app->make(ConsoleKernelContract::class)->bootstrap();
+
+            Facade::clearResolvedInstances();
+
+            Facade::setFacadeApplication($this->laravel);
+            Container::setInstance($this->laravel);
         });
     }
 
     /**
      * Build the route cache file.
      *
-     * @param  \Illuminate\Routing\RouteCollection  $routes
      * @return string
      */
     protected function buildRouteCacheFile(RouteCollection $routes)

@@ -40,14 +40,13 @@ class PackageManifest
     /**
      * The loaded manifest array.
      *
-     * @var array
+     * @var array|null
      */
     public $manifest;
 
     /**
      * Create a new package manifest instance.
      *
-     * @param  \Illuminate\Filesystem\Filesystem  $files
      * @param  string  $basePath
      * @param  string  $manifestPath
      */
@@ -134,8 +133,8 @@ class PackageManifest
         })->each(function ($configuration) use (&$ignore) {
             $ignore = array_merge($ignore, $configuration['dont-discover'] ?? []);
         })->reject(function ($configuration, $package) use ($ignore, $ignoreAll) {
-            return $ignoreAll || in_array($package, $ignore);
-        })->filter()->all());
+            return $ignoreAll || in_array($package, $ignore) || empty($configuration);
+        })->all());
     }
 
     /**
@@ -168,7 +167,6 @@ class PackageManifest
     /**
      * Write the given manifest array to disk.
      *
-     * @param  array  $manifest
      * @return void
      *
      * @throws \Exception

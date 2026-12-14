@@ -79,8 +79,6 @@ class DocsCommand extends Command
 
     /**
      * Configure the current command.
-     *
-     * @return void
      */
     protected function configure(): void
     {
@@ -117,7 +115,7 @@ class DocsCommand extends Command
 
         $this->refreshDocs();
 
-        return Command::SUCCESS;
+        return self::SUCCESS;
     }
 
     /**
