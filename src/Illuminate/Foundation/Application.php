@@ -35,6 +35,7 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 use function Illuminate\Filesystem\join_paths;
+use function Illuminate\Support\enum_value;
 
 class Application extends Container implements ApplicationContract, CachesConfiguration, CachesRoutes, HttpKernelInterface
 {
@@ -45,7 +46,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
      *
      * @var string
      */
-    const VERSION = '13.12.0';
+    const VERSION = '13.46.0';
 
     /**
      * The base path for the Laravel installation.
@@ -190,7 +191,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * The application namespace.
      *
-     * @var string
+     * @var string|null
      */
     protected $namespace;
 
@@ -207,6 +208,13 @@ class Application extends Container implements ApplicationContract, CachesConfig
      * @var string[]
      */
     protected $absoluteCachePathPrefixes = ['/', '\\'];
+
+    /**
+     * The application builder class.
+     *
+     * @var class-string<Configuration\ApplicationBuilder>
+     */
+    protected static string $applicationBuilder = Configuration\ApplicationBuilder::class;
 
     /**
      * Create a new Illuminate application instance.
@@ -228,7 +236,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Begin configuring a new Laravel application instance.
      *
-     * @param  string|null  $basePath
      * @return \Illuminate\Foundation\Configuration\ApplicationBuilder
      */
     public static function configure(?string $basePath = null)
@@ -238,7 +245,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
             default => static::inferBasePath(),
         };
 
-        return (new Configuration\ApplicationBuilder(new static($basePath)))
+        return (new static::$applicationBuilder(new static($basePath)))
             ->withKernels()
             ->withEvents()
             ->withCommands()
@@ -317,12 +324,12 @@ class Application extends Container implements ApplicationContract, CachesConfig
 
         $this['events']->listen(
             'bootstrapping: *',
-            fn ($bootstrapper) => Cloud::bootstrapperBootstrapping($this, Str::after($bootstrapper, 'bootstrapping: '))
+            fn ($bootstrapper) => CloudBootstrapper::bootstrapping($this, Str::after($bootstrapper, 'bootstrapping: '))
         );
 
         $this['events']->listen(
             'bootstrapped: *',
-            fn ($bootstrapper) => Cloud::bootstrapperBootstrapped($this, Str::after($bootstrapper, 'bootstrapped: '))
+            fn ($bootstrapper) => CloudBootstrapper::bootstrapped($this, Str::after($bootstrapper, 'bootstrapped: '))
         );
     }
 
@@ -348,7 +355,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Register a callback to run after loading the environment.
      *
-     * @param  \Closure  $callback
      * @return void
      */
     public function afterLoadingEnvironment(Closure $callback)
@@ -362,7 +368,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
      * Register a callback to run before a bootstrapper.
      *
      * @param  string  $bootstrapper
-     * @param  \Closure  $callback
      * @return void
      */
     public function beforeBootstrapping($bootstrapper, Closure $callback)
@@ -374,7 +379,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
      * Register a callback to run after a bootstrapper.
      *
      * @param  string  $bootstrapper
-     * @param  \Closure  $callback
      * @return void
      */
     public function afterBootstrapping($bootstrapper, Closure $callback)
@@ -743,7 +747,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Get or check the current application environment.
      *
-     * @param  string|array  ...$environments
+     * @param  \UnitEnum|string|array  ...$environments
      * @return string|bool
      */
     public function environment(...$environments)
@@ -751,7 +755,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
         if ($environments !== []) {
             $patterns = is_array($environments[0]) ? $environments[0] : $environments;
 
-            return Str::is($patterns, $this['env']);
+            return Str::is(array_map(enum_value(...), $patterns), $this['env']);
         }
 
         return $this['env'];
@@ -780,7 +784,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Detect the application's current environment.
      *
-     * @param  \Closure  $callback
      * @return string
      */
     public function detectEnvironment(Closure $callback)
@@ -799,9 +802,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
      */
     public function runningInConsole()
     {
-        if ($this->isRunningInConsole === null) {
-            $this->isRunningInConsole = Env::get('APP_RUNNING_IN_CONSOLE') ?? (\PHP_SAPI === 'cli' || \PHP_SAPI === 'phpdbg');
-        }
+        $this->isRunningInConsole ??= Env::get('APP_RUNNING_IN_CONSOLE') ?? (\PHP_SAPI === 'cli' || \PHP_SAPI === 'phpdbg');
 
         return $this->isRunningInConsole;
     }
@@ -932,7 +933,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
      */
     public function getProvider($provider)
     {
-        $name = is_string($provider) ? $provider : get_class($provider);
+        $name = is_string($provider) ? $provider : $provider::class;
 
         return $this->serviceProviders[$name] ?? null;
     }
@@ -945,7 +946,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
      */
     public function getProviders($provider)
     {
-        $name = is_string($provider) ? $provider : get_class($provider);
+        $name = is_string($provider) ? $provider : $provider::class;
 
         return Arr::where($this->serviceProviders, fn ($value) => $value instanceof $name);
     }
@@ -969,7 +970,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
      */
     protected function markAsRegistered($provider)
     {
-        $class = get_class($provider);
+        $class = $provider::class;
 
         $this->serviceProviders[$class] = $provider;
 
@@ -1046,7 +1047,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
      * @template TClass of object
      *
      * @param  string|class-string<TClass>  $abstract
-     * @param  array  $parameters
      * @return ($abstract is class-string<TClass> ? TClass : mixed)
      *
      * @throws \Illuminate\Contracts\Container\BindingResolutionException
@@ -1140,7 +1140,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Boot the given service provider.
      *
-     * @param  \Illuminate\Support\ServiceProvider  $provider
      * @return void
      */
     protected function bootProvider(ServiceProvider $provider)
@@ -1210,7 +1209,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Handle the incoming HTTP request and send the response to the browser.
      *
-     * @param  \Illuminate\Http\Request  $request
      * @return void
      */
     public function handleRequest(Request $request)
@@ -1225,7 +1223,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Handle the incoming Artisan command.
      *
-     * @param  \Symfony\Component\Console\Input\InputInterface  $input
      * @return int
      */
     public function handleCommand(InputInterface $input)
@@ -1425,7 +1422,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
      *
      * @param  int  $code
      * @param  string  $message
-     * @param  array  $headers
      * @return never
      *
      * @throws \Symfony\Component\HttpKernel\Exception\HttpException
@@ -1482,7 +1478,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Determine if the given service provider is loaded.
      *
-     * @param  string  $provider
      * @return bool
      */
     public function providerIsLoaded(string $provider)
@@ -1503,7 +1498,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Set the application's deferred services.
      *
-     * @param  array  $services
      * @return void
      */
     public function setDeferredServices(array $services)
@@ -1525,7 +1519,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Add an array of services to the application's deferred services.
      *
-     * @param  array  $services
      * @return void
      */
     public function addDeferredServices(array $services)
@@ -1536,7 +1529,6 @@ class Application extends Container implements ApplicationContract, CachesConfig
     /**
      * Remove an array of services from the application's deferred services.
      *
-     * @param  array  $services
      * @return void
      */
     public function removeDeferredServices(array $services)
@@ -1658,6 +1650,7 @@ class Application extends Container implements ApplicationContract, CachesConfig
             'filesystem.cloud' => [\Illuminate\Contracts\Filesystem\Cloud::class],
             'hash' => [\Illuminate\Hashing\HashManager::class],
             'hash.driver' => [\Illuminate\Contracts\Hashing\Hasher::class],
+            'image' => [\Illuminate\Image\ImageManager::class],
             'log' => [\Illuminate\Log\LogManager::class, \Psr\Log\LoggerInterface::class],
             'mail.manager' => [\Illuminate\Mail\MailManager::class, \Illuminate\Contracts\Mail\Factory::class],
             'mailer' => [\Illuminate\Mail\Mailer::class, \Illuminate\Contracts\Mail\Mailer::class, \Illuminate\Contracts\Mail\MailQueue::class],

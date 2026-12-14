@@ -9,39 +9,31 @@ use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\RegisterProviders;
-use Illuminate\Foundation\Events\DiagnosingHealth;
+use Illuminate\Foundation\Http\HealthCheck;
 use Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance;
 use Illuminate\Foundation\Support\Providers\EventServiceProvider as AppEventServiceProvider;
 use Illuminate\Foundation\Support\Providers\RouteServiceProvider as AppRouteServiceProvider;
 use Illuminate\Http\Middleware\PrefersJsonResponses;
-use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Broadcast;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\View;
 use Laravel\Folio\Folio;
+use WeakMap;
 
 class ApplicationBuilder
 {
     /**
      * The service provider that are marked for registration.
-     *
-     * @var array
      */
     protected array $pendingProviders = [];
 
     /**
      * Any additional routing callbacks that should be invoked while registering routes.
-     *
-     * @var array
      */
     protected array $additionalRoutingCallbacks = [];
 
     /**
      * The Folio / page middleware that have been defined by the user.
-     *
-     * @var array
      */
     protected array $pageMiddleware = [];
 
@@ -75,8 +67,6 @@ class ApplicationBuilder
     /**
      * Register additional service providers.
      *
-     * @param  array  $providers
-     * @param  bool  $withBootstrapProviders
      * @return $this
      */
     public function withProviders(array $providers = [], bool $withBootstrapProviders = true)
@@ -121,8 +111,6 @@ class ApplicationBuilder
     /**
      * Register the broadcasting services for the application.
      *
-     * @param  string  $channels
-     * @param  array  $attributes
      * @return $this
      */
     public function withBroadcasting(string $channels, array $attributes = [])
@@ -141,15 +129,6 @@ class ApplicationBuilder
     /**
      * Register the routing services for the application.
      *
-     * @param  \Closure|null  $using
-     * @param  array|string|null  $web
-     * @param  array|string|null  $api
-     * @param  string|null  $commands
-     * @param  string|null  $channels
-     * @param  string|null  $pages
-     * @param  string|null  $health
-     * @param  string  $apiPrefix
-     * @param  callable|null  $then
      * @return $this
      */
     public function withRouting(?Closure $using = null,
@@ -190,12 +169,6 @@ class ApplicationBuilder
     /**
      * Create the routing callback for the application.
      *
-     * @param  array|string|null  $web
-     * @param  array|string|null  $api
-     * @param  string|null  $pages
-     * @param  string|null  $health
-     * @param  string  $apiPrefix
-     * @param  callable|null  $then
      * @return \Closure
      *
      * @throws \Throwable
@@ -221,33 +194,7 @@ class ApplicationBuilder
             }
 
             if (is_string($health)) {
-                Route::get($health, function (Request $request) {
-                    $exception = null;
-
-                    try {
-                        Event::dispatch(new DiagnosingHealth);
-                    } catch (\Throwable $e) {
-                        if (app()->hasDebugModeEnabled()) {
-                            throw $e;
-                        }
-
-                        report($e);
-
-                        $exception = $e->getMessage();
-                    }
-
-                    $status = $exception ? 500 : 200;
-
-                    if ($request->expectsJson()) {
-                        return response()->json([
-                            'status' => $exception ? 'down' : 'up',
-                        ], $status);
-                    }
-
-                    return response(View::file(__DIR__.'/../resources/health-up.blade.php', [
-                        'exception' => $exception,
-                    ]), status: $status);
-                });
+                Route::get($health, HealthCheck::class);
             }
 
             if (is_string($web) || is_array($web)) {
@@ -281,7 +228,6 @@ class ApplicationBuilder
     /**
      * Register the global middleware, middleware groups, and middleware aliases for the application.
      *
-     * @param  callable|null  $callback
      * @return $this
      */
     public function withMiddleware(?callable $callback = null)
@@ -328,7 +274,6 @@ class ApplicationBuilder
     /**
      * Register additional Artisan commands with the application.
      *
-     * @param  array  $commands
      * @return $this
      */
     public function withCommands(array $commands = [])
@@ -337,11 +282,11 @@ class ApplicationBuilder
             $commands = [$this->app->path('Console/Commands')];
         }
 
-        $this->app->afterResolving(ConsoleKernel::class, function ($kernel) use ($commands) {
+        $this->app->afterResolving(ConsoleKernel::class, function ($kernel, $app) use ($commands) {
             [$commands, $paths] = (new Collection($commands))->partition(fn ($command) => class_exists($command));
             [$routes, $paths] = $paths->partition(fn ($path) => is_file($path));
 
-            $this->app->booted(static function () use ($kernel, $commands, $paths, $routes) {
+            $app->booted(static function () use ($kernel, $commands, $paths, $routes) {
                 $kernel->addCommands($commands->all());
                 $kernel->addCommandPaths($paths->all());
                 $kernel->addCommandRoutePaths($routes->all());
@@ -354,13 +299,12 @@ class ApplicationBuilder
     /**
      * Register additional Artisan route paths.
      *
-     * @param  array  $paths
      * @return $this
      */
     protected function withCommandRouting(array $paths)
     {
-        $this->app->afterResolving(ConsoleKernel::class, function ($kernel) use ($paths) {
-            $this->app->booted(fn () => $kernel->addCommandRoutePaths($paths));
+        $this->app->afterResolving(ConsoleKernel::class, function ($kernel, $app) use ($paths) {
+            $app->booted(fn () => $kernel->addCommandRoutePaths($paths));
         });
 
         return $this;
@@ -374,11 +318,23 @@ class ApplicationBuilder
      */
     public function withSchedule(callable $callback)
     {
-        Artisan::starting(function () use ($callback) {
-            $this->app->afterResolving(Schedule::class, fn ($schedule) => $callback($schedule));
+        $scheduled = new WeakMap;
 
-            if ($this->app->resolved(Schedule::class)) {
-                $callback($this->app->make(Schedule::class));
+        $apply = static function (Schedule $schedule) use ($callback, $scheduled) {
+            if (! isset($scheduled[$schedule])) {
+                $scheduled[$schedule] = true;
+
+                $callback($schedule);
+            }
+        };
+
+        Artisan::starting(static function ($artisan) use ($apply) {
+            $app = $artisan->getLaravel();
+
+            if ($app->resolved(Schedule::class)) {
+                $apply($app->make(Schedule::class));
+            } else {
+                $app->afterResolving(Schedule::class, $apply);
             }
         });
 
@@ -388,7 +344,7 @@ class ApplicationBuilder
     /**
      * Register and configure the application's exception handler.
      *
-     * @param  callable(\Illuminate\Foundation\Configuration\Exceptions)|null  $using
+     * @param  (callable(\Illuminate\Foundation\Configuration\Exceptions): mixed)|null  $using
      * @return $this
      */
     public function withExceptions(?callable $using = null)
@@ -411,7 +367,6 @@ class ApplicationBuilder
     /**
      * Register an array of container bindings to be bound when the application is booting.
      *
-     * @param  array  $bindings
      * @return $this
      */
     public function withBindings(array $bindings)
@@ -426,7 +381,6 @@ class ApplicationBuilder
     /**
      * Register an array of singleton container bindings to be bound when the application is booting.
      *
-     * @param  array  $singletons
      * @return $this
      */
     public function withSingletons(array $singletons)
@@ -445,7 +399,6 @@ class ApplicationBuilder
     /**
      * Register an array of scoped singleton container bindings to be bound when the application is booting.
      *
-     * @param  array  $scopedSingletons
      * @return $this
      */
     public function withScopedSingletons(array $scopedSingletons)
@@ -464,7 +417,6 @@ class ApplicationBuilder
     /**
      * Globally prefer JSON responses when the incoming "Accept" header is broad.
      *
-     * @param  bool  $prefer
      * @return $this
      */
     public function prefersJsonResponses(bool $prefer = true)
@@ -483,7 +435,6 @@ class ApplicationBuilder
     /**
      * Register a callback to be invoked when the application's service providers are registered.
      *
-     * @param  callable  $callback
      * @return $this
      */
     public function registered(callable $callback)
@@ -496,7 +447,6 @@ class ApplicationBuilder
     /**
      * Register a callback to be invoked when the application is "booting".
      *
-     * @param  callable  $callback
      * @return $this
      */
     public function booting(callable $callback)
@@ -509,7 +459,6 @@ class ApplicationBuilder
     /**
      * Register a callback to be invoked when the application is "booted".
      *
-     * @param  callable  $callback
      * @return $this
      */
     public function booted(callable $callback)
