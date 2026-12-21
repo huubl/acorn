@@ -17,6 +17,11 @@ use Illuminate\Support\InteractsWithTime;
 use InvalidArgumentException;
 use Throwable;
 
+use function count;
+use function in_array;
+use function is_null;
+use function is_string;
+
 class Kernel implements KernelContract
 {
     use InteractsWithTime;
@@ -116,9 +121,6 @@ class Kernel implements KernelContract
 
     /**
      * Create a new HTTP kernel instance.
-     *
-     * @param  \Illuminate\Contracts\Foundation\Application  $app
-     * @param  \Illuminate\Routing\Router  $router
      */
     public function __construct(Application $app, Router $router)
     {
@@ -485,23 +487,21 @@ class Kernel implements KernelContract
     protected function addToMiddlewarePriorityRelative($existing, $middleware, $after = true)
     {
         if (! in_array($middleware, $this->middlewarePriority)) {
-            $index = $after ? 0 : count($this->middlewarePriority);
+            $index = null;
 
             foreach ((array) $existing as $existingMiddleware) {
                 if (in_array($existingMiddleware, $this->middlewarePriority)) {
                     $middlewareIndex = array_search($existingMiddleware, $this->middlewarePriority);
 
-                    if ($after && $middlewareIndex > $index) {
+                    if ($after && (is_null($index) || $middlewareIndex >= $index)) {
                         $index = $middlewareIndex + 1;
-                    } elseif ($after === false && $middlewareIndex < $index) {
+                    } elseif ($after === false && (is_null($index) || $middlewareIndex < $index)) {
                         $index = $middlewareIndex;
                     }
                 }
             }
 
-            if ($index === 0 && $after === false) {
-                array_unshift($this->middlewarePriority, $middleware);
-            } elseif (($after && $index === 0) || $index === count($this->middlewarePriority)) {
+            if (is_null($index) || $index === count($this->middlewarePriority)) {
                 $this->middlewarePriority[] = $middleware;
             } else {
                 array_splice($this->middlewarePriority, $index, 0, $middleware);
@@ -554,7 +554,6 @@ class Kernel implements KernelContract
     /**
      * Report the exception to the exception handler.
      *
-     * @param  \Throwable  $e
      * @return void
      */
     protected function reportException(Throwable $e)
@@ -566,7 +565,6 @@ class Kernel implements KernelContract
      * Render the exception to a response.
      *
      * @param  \Illuminate\Http\Request  $request
-     * @param  \Throwable  $e
      * @return \Symfony\Component\HttpFoundation\Response
      */
     protected function renderException($request, Throwable $e)
@@ -577,7 +575,7 @@ class Kernel implements KernelContract
     /**
      * Get the application's global middleware.
      *
-     * @return array
+     * @return array<int, class-string|string>
      */
     public function getGlobalMiddleware()
     {
@@ -587,7 +585,6 @@ class Kernel implements KernelContract
     /**
      * Set the application's global middleware.
      *
-     * @param  array  $middleware
      * @return $this
      */
     public function setGlobalMiddleware(array $middleware)
@@ -602,7 +599,7 @@ class Kernel implements KernelContract
     /**
      * Get the application's route middleware groups.
      *
-     * @return array
+     * @return array<string, array<int, class-string|string>>
      */
     public function getMiddlewareGroups()
     {
@@ -612,7 +609,6 @@ class Kernel implements KernelContract
     /**
      * Set the application's middleware groups.
      *
-     * @param  array  $groups
      * @return $this
      */
     public function setMiddlewareGroups(array $groups)
@@ -649,7 +645,6 @@ class Kernel implements KernelContract
     /**
      * Set the application's route middleware aliases.
      *
-     * @param  array  $aliases
      * @return $this
      */
     public function setMiddlewareAliases(array $aliases)
@@ -664,7 +659,6 @@ class Kernel implements KernelContract
     /**
      * Set the application's middleware priority.
      *
-     * @param  array  $priority
      * @return $this
      */
     public function setMiddlewarePriority(array $priority)
@@ -689,7 +683,6 @@ class Kernel implements KernelContract
     /**
      * Set the Laravel application instance.
      *
-     * @param  \Illuminate\Contracts\Foundation\Application  $app
      * @return $this
      */
     public function setApplication(Application $app)
