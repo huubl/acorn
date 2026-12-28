@@ -5,6 +5,7 @@ namespace Illuminate\Foundation\Cloud;
 use Aws\CommandInterface;
 use Aws\Exception\AwsException;
 use Aws\Sqs\SqsClient;
+use Illuminate\Contracts\Database\LostConnectionDetector;
 use Illuminate\Foundation\Application;
 use Illuminate\Queue\Connectors\ConnectorInterface;
 use Illuminate\Queue\Events\JobQueued;
@@ -13,6 +14,10 @@ use Illuminate\Queue\SqsQueue;
 use Illuminate\Queue\Worker;
 use Illuminate\Queue\WorkerStopReason;
 use Psr\Http\Message\RequestInterface;
+
+use function function_exists;
+use function in_array;
+use function is_null;
 
 class QueueConnector implements ConnectorInterface
 {
@@ -39,6 +44,7 @@ class QueueConnector implements ConnectorInterface
         $underlying = $this->connector->connect($config['connection']);
 
         $queue = new Queue(
+            $this->app,
             $underlying,
             $this->app[Events::class],
             $config,
@@ -67,7 +73,7 @@ class QueueConnector implements ConnectorInterface
     {
         $sqs->getHandlerList()->appendSign(function (callable $handler) use ($queue) {
             return function (CommandInterface $command, RequestInterface $request) use ($handler, $queue) {
-                return $handler($command, $request)->otherwise(function ($reason) use ($command, $queue) {
+                return $handler($command, $request)->otherwise(function ($reason) use ($command, $queue): never {
                     if ($reason instanceof AwsException &&
                         $reason->getAwsErrorCode() === 'AWS.SimpleQueueService.NonExistentQueue') {
                         $name = $queue->normalizeQueue($command['QueueUrl'] ?? null);
@@ -100,6 +106,20 @@ class QueueConnector implements ConnectorInterface
     {
         Worker::$restartable = false;
         Worker::$pausable = false;
+        Worker::$memoryExceededExitCode = null;
+        Worker::$timedOutExitCode = 124;
+
+        Worker::killUsing(function (int $status): void {
+            if (function_exists('pcntl_exec')) {
+                @pcntl_exec('/bin/sh', ['-c', 'exit '.$status]);
+            }
+        });
+
+        // Exit the worker (and restart the pod) when the agent socket is unreachable...
+        $this->app->extend(
+            LostConnectionDetector::class,
+            fn ($detector): AgentAwareLostConnectionDetector => new AgentAwareLostConnectionDetector($detector),
+        );
 
         $this->app['events']->listen(fn (WorkerStopping $event) => match ($event->reason) {
             WorkerStopReason::TimedOut => $queue->finishProcessingJob(default: 'released'),
@@ -108,7 +128,7 @@ class QueueConnector implements ConnectorInterface
 
         static::$reservedMemory = str_repeat('x', 32768);
 
-        register_shutdown_function(function () use ($queue) {
+        register_shutdown_function(function () use ($queue): void {
             static::$reservedMemory = null;
 
             if (! is_null($error = error_get_last()) && in_array($error['type'], [E_COMPILE_ERROR, E_CORE_ERROR, E_ERROR, E_PARSE])) {
